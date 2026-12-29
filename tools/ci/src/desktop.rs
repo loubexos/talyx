@@ -2604,7 +2604,7 @@ impl DesktopBuildPlatform {
 }
 
 fn build_app_step(platform: DesktopBuildPlatform) -> Result<()> {
-    let macos_keychain = if matches!(platform, DesktopBuildPlatform::Macos) {
+    let macos_keychain = if matches!(platform, DesktopBuildPlatform::Macos) && !macos_unsigned() {
         Some(validate_macos_signing_env()?)
     } else {
         None
@@ -2638,6 +2638,10 @@ fn build_app_step(platform: DesktopBuildPlatform) -> Result<()> {
                 .env("CSC_KEYCHAIN", keychain.as_os_str())
                 .env_remove("CSC_LINK")
                 .env_remove("CSC_KEY_PASSWORD");
+        } else if macos_unsigned() {
+            command = command
+                .env_remove("CSC_LINK")
+                .env_remove("CSC_KEY_PASSWORD");
         }
         let result = capture(command);
         println!("::endgroup::");
@@ -2667,6 +2671,14 @@ fn build_app_step(platform: DesktopBuildPlatform) -> Result<()> {
         }
     }
     bail!("electron-builder failed after retries")
+}
+
+fn macos_unsigned() -> bool {
+    env_string("MACOS_UNSIGNED").as_deref() == Some("1")
+}
+
+fn windows_unsigned() -> bool {
+    env_string("WINDOWS_UNSIGNED").as_deref() == Some("1")
 }
 
 fn validate_macos_signing_env() -> Result<PathBuf> {
@@ -2858,6 +2870,35 @@ fn clean_electron_builder_outputs(platform: DesktopBuildPlatform) -> Result<()> 
     Ok(())
 }
 
+fn verify_provisioning_profile(profile: &Path, expected_profile: &str, temp: &Path) -> Result<()> {
+    ensure!(
+        profile.exists(),
+        "Missing provisioning profile: {}",
+        profile.display()
+    );
+
+    let decoded_profile = temp.join("embedded.provisionprofile.plist");
+    let decoded = output_bytes(CommandSpec::new("security").args([
+        "cms",
+        "-D",
+        "-i",
+        profile.to_string_lossy().as_ref(),
+    ]))?;
+    fs::write(&decoded_profile, decoded)
+        .with_context(|| format!("Failed to write {}", decoded_profile.display()))?;
+    let profile_app_id = output_text(CommandSpec::new("/usr/libexec/PlistBuddy").args([
+        "-c",
+        "Print :Entitlements:com.apple.application-identifier",
+        decoded_profile.to_string_lossy().as_ref(),
+    ]))?;
+    println!("Provisioning profile app id: {profile_app_id} (expected: {expected_profile})");
+    ensure!(
+        profile_app_id == expected_profile,
+        "Unexpected provisioning profile app id: {profile_app_id}"
+    );
+    Ok(())
+}
+
 fn verify_bundle_id_step() -> Result<()> {
     let electron_arch = require_env("ELECTRON_ARCH")?;
     let build_channel = env::var("BUILD_CHANNEL").unwrap_or_else(|_| "stable".to_string());
@@ -2903,31 +2944,9 @@ fn verify_bundle_id_step() -> Result<()> {
     };
     println!("Bundle id in zip: {bid} (expected: {expected})");
     ensure!(bid == expected, "Unexpected bundle id: {bid}");
-    ensure!(
-        profile.exists(),
-        "Missing provisioning profile: {}",
-        profile.display()
-    );
-
-    let decoded_profile = temp.path().join("embedded.provisionprofile.plist");
-    let decoded = output_bytes(CommandSpec::new("security").args([
-        "cms",
-        "-D",
-        "-i",
-        profile.to_string_lossy().as_ref(),
-    ]))?;
-    fs::write(&decoded_profile, decoded)
-        .with_context(|| format!("Failed to write {}", decoded_profile.display()))?;
-    let profile_app_id = output_text(CommandSpec::new("/usr/libexec/PlistBuddy").args([
-        "-c",
-        "Print :Entitlements:com.apple.application-identifier",
-        decoded_profile.to_string_lossy().as_ref(),
-    ]))?;
-    println!("Provisioning profile app id: {profile_app_id} (expected: {expected_profile})");
-    ensure!(
-        profile_app_id == expected_profile,
-        "Unexpected provisioning profile app id: {profile_app_id}"
-    );
+    if !macos_unsigned() {
+        verify_provisioning_profile(&profile, expected_profile, temp.path())?;
+    }
 
     for (rel, expected_macho_arch) in
         macos_native_runtime_targets(&electron_arch, ships_fluxer_voice_addon(&build_channel))
@@ -2954,6 +2973,10 @@ fn verify_bundle_id_step() -> Result<()> {
         "--verbose=4",
         app.to_string_lossy().as_ref(),
     ]))?;
+    if macos_unsigned() {
+        println!("Ad-hoc signed build, so there is no notarization to check.");
+        return Ok(());
+    }
     run_command(CommandSpec::new("xcrun").args([
         "stapler",
         "validate",
@@ -3191,23 +3214,30 @@ fn package_app_windows_velopack_step() -> Result<()> {
         )
     })?;
     let vpk = find_velopack_cli()?;
-    let trusted_sign_file = PathBuf::from(require_env(VELOPACK_TRUSTED_SIGN_FILE_ENV).context(
+    let trusted_sign_file = if windows_unsigned() {
+        None
+    } else {
+        let path = PathBuf::from(require_env(VELOPACK_TRUSTED_SIGN_FILE_ENV).context(
         "Velopack packaging requires the Trusted Signing metadata written by the write_windows_signing_metadata step. Windows packages are never produced unsigned.",
     )?);
-    ensure!(
-        trusted_sign_file.is_file(),
-        "Velopack Trusted Signing metadata file is missing: {}",
-        trusted_sign_file.display()
-    );
+        ensure!(
+            path.is_file(),
+            "Velopack Trusted Signing metadata file is missing: {}",
+            path.display()
+        );
+        Some(path)
+    };
     let packaged = pack_and_validate_windows_velopack(
         &vpk,
         &config,
         &version,
         &arch,
         &pack_dir,
-        &trusted_sign_file,
+        trusted_sign_file.as_deref(),
     );
-    let metadata_removed = remove_file_if_exists(&trusted_sign_file);
+    let metadata_removed = trusted_sign_file
+        .as_deref()
+        .map_or(Ok(()), remove_file_if_exists);
     packaged?;
     metadata_removed?;
     print_directory(&config.output_dir)
@@ -3219,11 +3249,9 @@ fn pack_and_validate_windows_velopack(
     version: &str,
     arch: &str,
     pack_dir: &Path,
-    trusted_sign_file: &Path,
+    trusted_sign_file: Option<&Path>,
 ) -> Result<()> {
-    ensure_velopack_pack_supports(vpk, &["--azureTrustedSignFile"])?;
-
-    run_command(CommandSpec::new(vpk).args([
+    let mut command = CommandSpec::new(vpk).args([
         "--yes",
         "pack",
         "--packId",
@@ -3248,9 +3276,15 @@ fn pack_and_validate_windows_velopack(
         config.output_dir.to_string_lossy().as_ref(),
         "--delta",
         "None",
-        "--azureTrustedSignFile",
-        trusted_sign_file.to_string_lossy().as_ref(),
-    ]))?;
+    ]);
+    if let Some(trusted_sign_file) = trusted_sign_file {
+        ensure_velopack_pack_supports(vpk, &["--azureTrustedSignFile"])?;
+        command = command.args([
+            "--azureTrustedSignFile",
+            trusted_sign_file.to_string_lossy().as_ref(),
+        ]);
+    }
+    run_command(command)?;
 
     validate_velopack_output(config, version, arch)?;
     remove_velopack_portable_archives(&config.output_dir)
@@ -4411,6 +4445,13 @@ fn verify_windows_pe_signatures(
         "{label}: no Windows PE files found under {}. Refusing to publish an unverified inventory.",
         root.display()
     );
+    if windows_unsigned() {
+        println!(
+            "{label}: unsigned build, so {} signatures are not checked.",
+            files.len()
+        );
+        return Ok(());
+    }
     let root = absolute_path(root)?;
     let files = files
         .iter()
@@ -8281,7 +8322,8 @@ esac
                 "{body}"
             );
             assert!(
-                body[..check].contains("GH_TOKEN: ${{ steps.create-token.outputs.token }}"),
+                body[..check]
+                    .contains("GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}"),
                 "{body}"
             );
             assert!(body[..check].contains("actions/create-github-app-token@"));

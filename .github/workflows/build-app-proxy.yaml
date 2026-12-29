@@ -21,6 +21,8 @@ concurrency:
 
 env:
   GHCR_OWNER: ${{ github.repository_owner }}
+  PUBLIC_ASSET_BASE_URL: ${{ github.repository == 'fluxerapp/fluxer' && 'https://fluxerstatic.com' || '' }}
+  BUNDLE_LOCAL_ASSETS: ${{ github.repository == 'fluxerapp/fluxer' && 'false' || 'true' }}
 
 jobs:
   approve:
@@ -59,6 +61,7 @@ jobs:
           --build-version "${{ inputs['build-version'] }}"
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -68,7 +71,7 @@ jobs:
           permission-contents: read
       - name: Check this build can be released before pushing images
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ github.sha }}
           VERSION: ${{ steps.vars.outputs.build_version }}
           RELEASE_BASELINE_SHA: ${{ vars.RELEASE_BASELINE_SHA }}
@@ -120,7 +123,6 @@ jobs:
       - name: build the dist once and publish it as the canonical asset image
         env:
           BUILD_VERSION: ${{ needs.meta.outputs.build_version }}
-          PUBLIC_ASSET_BASE_URL: https://fluxerstatic.com
           CACHE_FROM: type=registry,ref=ghcr.io/${{ env.GHCR_OWNER }}/fluxer-app-proxy:buildcache-dist
           CACHE_TO: type=registry,ref=ghcr.io/${{ env.GHCR_OWNER }}/fluxer-app-proxy:buildcache-dist,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
           DOCKER_BUILD_SUMMARY: false
@@ -135,6 +137,7 @@ jobs:
           --step generate_asset_manifest
 
       - name: upload assets to S3 static bucket
+        if: github.repository == 'fluxerapp/fluxer'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.STATIC_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.STATIC_AWS_SECRET_ACCESS_KEY }}
@@ -145,8 +148,6 @@ jobs:
           --step upload_assets
 
       - name: verify every uploaded asset is readable
-        env:
-          PUBLIC_ASSET_BASE_URL: https://fluxerstatic.com
         run: >-
           tools/ci/run.sh build-app-proxy
           --step verify_published_assets
@@ -203,7 +204,6 @@ jobs:
           BUILD_VERSION: ${{ needs.meta.outputs.build_version }}
           SOURCE_SHA: ${{ github.sha }}
           SOURCE_DATE: ${{ steps.source.outputs.date }}
-          PUBLIC_ASSET_BASE_URL: https://fluxerstatic.com
           CACHE_FROM: type=registry,ref=ghcr.io/${{ env.GHCR_OWNER }}/fluxer-app-proxy:buildcache-amd64
           CACHE_TO: type=registry,ref=ghcr.io/${{ env.GHCR_OWNER }}/fluxer-app-proxy:buildcache-amd64,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
           DOCKER_BUILD_SUMMARY: false
@@ -247,9 +247,10 @@ jobs:
           provenance: false
           platforms: linux/arm64
           tags: ghcr.io/${{ env.GHCR_OWNER }}/fluxer-app-proxy:${{ needs.meta.outputs.build_version }}-arm64
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           build-args: |
             BUILD_VERSION=${{ needs.meta.outputs.build_version }}
-            PUBLIC_ASSET_BASE_URL=https://fluxerstatic.com
+            PUBLIC_ASSET_BASE_URL=${{ env.PUBLIC_ASSET_BASE_URL }}
             SOURCE_SHA=${{ github.sha }}
             SOURCE_DATE=${{ steps.source.outputs.date }}
             APP_ASSETS_REF=ghcr.io/${{ env.GHCR_OWNER }}/fluxer-app-proxy:${{ needs.meta.outputs.build_version }}-assets
@@ -313,6 +314,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -322,7 +324,7 @@ jobs:
           permission-contents: write
       - name: Publish GitHub release
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ github.sha }}
           VERSION: ${{ needs.meta.outputs.build_version }}
           RELEASE_BASELINE_SHA: ${{ vars.RELEASE_BASELINE_SHA }}

@@ -70,6 +70,7 @@ if (!channel) {
 	throw new Error(`Unsupported BUILD_CHANNEL: ${buildChannel}. Expected one of ${Object.keys(CHANNELS).join(', ')}`);
 }
 
+const macUnsigned = process.env.MACOS_UNSIGNED === '1';
 const isCanary = buildChannel === 'canary';
 const isStable = buildChannel === 'stable';
 const shipsFluxerVoiceAddon = shipsFluxerVoiceAddonOnChannel(buildChannel);
@@ -1848,13 +1849,20 @@ module.exports = {
 		minimumSystemVersion: macOSMinimumSystemVersion,
 		icon: `build_resources/${iconDir}/_compiled/AppIcon.icns`,
 		darkModeSupport: true,
-		notarize: channel.notarize,
-		sign: {
-			hardenedRuntime: true,
-			...(channel.provisioningProfile ? {provisioningProfile: channel.provisioningProfile} : {}),
-			entitlements: channel.macEntitlements,
-			entitlementsInherit: 'build_resources/entitlements.mac.inherit.plist',
-		},
+		notarize: channel.notarize && !macUnsigned,
+		sign: macUnsigned
+			? {
+					identity: '-',
+					hardenedRuntime: false,
+					entitlements: CHANNELS.development.macEntitlements,
+					entitlementsInherit: 'build_resources/entitlements.mac.inherit.plist',
+				}
+			: {
+					hardenedRuntime: true,
+					...(channel.provisioningProfile ? {provisioningProfile: channel.provisioningProfile} : {}),
+					entitlements: channel.macEntitlements,
+					entitlementsInherit: 'build_resources/entitlements.mac.inherit.plist',
+				},
 		target: [
 			{
 				target: 'dmg',

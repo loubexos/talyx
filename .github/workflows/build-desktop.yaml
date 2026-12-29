@@ -70,6 +70,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -80,7 +81,7 @@ jobs:
       - name: Set metadata
         id: meta
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           BUILD_VERSION: ${{ inputs.build_version }}
         run: >-
           cargo run --locked --quiet --manifest-path tools/ci/Cargo.toml -- build-desktop
@@ -89,7 +90,7 @@ jobs:
 
       - name: Check which shells run these modules
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ steps.meta.outputs.source_sha }}
           BUILD_VERSION: ${{ steps.meta.outputs.version }}
           SHELL_CONTRACT: ${{ inputs.shell_contract }}
@@ -283,6 +284,8 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       ARCH: ${{ matrix.arch }}
       ELECTRON_ARCH: ${{ matrix.electron_arch }}
+      MACOS_UNSIGNED: ${{ github.repository != 'fluxerapp/fluxer' && secrets.APPLE_CERTIFICATE == '' && '1' || '' }}
+      WINDOWS_UNSIGNED: ${{ github.repository != 'fluxerapp/fluxer' && secrets.AZURE_CLIENT_ID == '' && '1' || '' }}
     steps:
       - name: Checkout CI helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -505,7 +508,7 @@ jobs:
           --step build_app_windows
 
       - name: Validate Windows signing inputs
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && env.WINDOWS_UNSIGNED != '1'
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -518,7 +521,7 @@ jobs:
           --step validate_windows_signing_inputs
 
       - name: Azure login for Artifact Signing
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && env.WINDOWS_UNSIGNED != '1'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -526,7 +529,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Write Velopack Trusted Signing metadata
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && env.WINDOWS_UNSIGNED != '1'
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -547,7 +550,7 @@ jobs:
           --step resolve_windows_unpacked_dir
 
       - name: Sign unpacked Windows binaries with Artifact Signing
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && env.WINDOWS_UNSIGNED != '1'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
         with:
           endpoint: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
@@ -611,7 +614,7 @@ jobs:
           set -euo pipefail
           release_tag=$(jq -er .releaseTag electron/runtime.json)
           version=$(jq -er .electronVersion electron/runtime.json)
-          gh release download "$release_tag" --repo "$GITHUB_REPOSITORY" \
+          gh release download "$release_tag" --repo fluxerapp/fluxer \
             --pattern "electron-v$version-linux-$ELECTRON_ARCH.zip" \
             --pattern "electron-v$version-linux-$ELECTRON_ARCH.fluxer.json" \
             --dir "$FLUXER_ELECTRON_DIST"
@@ -870,6 +873,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -879,7 +883,7 @@ jobs:
           permission-contents: read
       - name: Check which shells run these modules
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SHELL_CONTRACT: ${{ inputs.shell_contract }}
           DESKTOP_MODULES_ONLY_RELEASE: false
         run: >-
@@ -942,6 +946,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -951,7 +956,7 @@ jobs:
           permission-contents: write
       - name: Publish GitHub desktop release
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ needs.meta.outputs.source_sha }}
           RELEASE_BASELINE_SHA: ${{ vars.RELEASE_BASELINE_SHA }}
         run: |

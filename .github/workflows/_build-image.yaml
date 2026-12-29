@@ -58,6 +58,7 @@ jobs:
           toolchain: "1.100.1"
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -68,14 +69,14 @@ jobs:
       - name: set variables
         id: vars
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           BUILD_VERSION: ${{ inputs['build-version'] }}
         run: >-
           tools/ci/run.sh resolve-calver
           --github-output
       - name: Check this build can be released before pushing images
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ github.sha }}
           VERSION: ${{ steps.vars.outputs.build_version }}
           RELEASE_BASELINE_SHA: ${{ vars.RELEASE_BASELINE_SHA }}
@@ -131,6 +132,7 @@ jobs:
           provenance: mode=min
           platforms: linux/${{ matrix.platform }}
           tags: ghcr.io/${{ env.GHCR_OWNER }}/${{ inputs.image }}:${{ needs.meta.outputs.build_version }}-${{ matrix.platform }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           build-args: |
             BUILD_VERSION=${{ needs.meta.outputs.build_version }}
             SOURCE_SHA=${{ github.sha }}
@@ -183,6 +185,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -192,7 +195,7 @@ jobs:
           permission-contents: write
       - name: Publish GitHub release
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ github.sha }}
           VERSION: ${{ needs.meta.outputs.build_version }}
           RELEASE_BASELINE_SHA: ${{ vars.RELEASE_BASELINE_SHA }}

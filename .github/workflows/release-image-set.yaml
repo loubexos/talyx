@@ -112,6 +112,9 @@ jobs:
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
 
+      - name: point the build at this repository's images and releases
+        run: tools/dist/stamp-repository.sh "${GITHUB_REPOSITORY}"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -199,6 +202,7 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      WINDOWS_SIGNING: ${{ github.repository == 'fluxerapp/fluxer' || secrets.AZURE_CLIENT_ID != '' }}
       JSIGN_VERSION: "7.5"
       JSIGN_SHA256: 602a51c3545a6dc4fb99bd2ea7152b26d1345916d0c93ddfbd5936cb735af91c
     steps:
@@ -206,6 +210,9 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
+
+      - name: point the build at this repository's images and releases
+        run: tools/dist/stamp-repository.sh "${GITHUB_REPOSITORY}"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -230,6 +237,7 @@ jobs:
           syft-version: v1.54.0
 
       - name: Azure login for Artifact Signing
+        if: env.WINDOWS_SIGNING == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -237,6 +245,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: set up the Windows signer
+        if: env.WINDOWS_SIGNING == 'true'
         run: |
           set -euo pipefail
           jar="${RUNNER_TEMP}/jsign-${JSIGN_VERSION}.jar"
@@ -318,6 +327,7 @@ jobs:
             --bundle checksums.txt.sigstore.json \
             --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          if [ "${WINDOWS_SIGNING}" = true ]; then
           python3 - rexctl-windows_*/rexctl.exe <<'EOF'
           import struct, sys
           for path in sys.argv[1:]:
@@ -330,6 +340,7 @@ jobs:
                   sys.exit(f"{path} is not signed")
               print(f"{path} has an Authenticode signature")
           EOF
+          fi
           compose_last="$(gh api --paginate 'repos/fluxerapp/fluxer/releases?per_page=100' \
             --jq '.[] | select(.tag_name | startswith("fluxer-release@")) | select(any(.assets[]; .name | startswith("fluxer-compose-"))) | .tag_name | ltrimstr("fluxer-release@")' \
             | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
@@ -337,6 +348,7 @@ jobs:
             echo "no fluxer-release has a compose bundle, so compose_last can't be set" >&2
             exit 1
           fi
+          if [ "${GITHUB_REPOSITORY}" = fluxerapp/fluxer ]; then
           named="${NAMED_COMPOSE_LAST}"
           if [ -z "${named}" ] && [ -f "${GITHUB_WORKSPACE}/deploy/compose-last" ]; then
             named="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/deploy/compose-last")"
@@ -357,6 +369,7 @@ jobs:
           if age < datetime.timedelta(days=14):
               sys.exit(f"fluxer-release@{sys.argv[1]} came out {age.days} days ago, and compose installs need 14 days on it before this release. Pass it as the compose-last input to release anyway")
           ' "${named}"
+          fi
           fi
           ./rexctl_linux_amd64_v1/rexctl version --json --dir "${RUNNER_TEMP}" | COMPOSE_LAST="${compose_last}" python3 -c '
           import json, os, sys
@@ -571,6 +584,9 @@ jobs:
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
 
+      - name: point the build at this repository's images and releases
+        run: tools/dist/stamp-repository.sh "${GITHUB_REPOSITORY}"
+
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.1.3
@@ -640,6 +656,7 @@ jobs:
     steps:
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -672,41 +689,46 @@ jobs:
       - name: check the image and chart can be pulled without signing in
         run: |
           set -euo pipefail
-          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${GHCR_OWNER}/fluxer:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
+          private() {
+            if [ "${GITHUB_REPOSITORY}" = fluxerapp/fluxer ]; then
+              echo "$1" >&2
+              exit 1
+            fi
+            echo "::warning::$1"
+          }
+          token="$(curl -sS "https://ghcr.io/token?scope=repository:${GHCR_OWNER}/fluxer:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("token", ""))')"
           if ! curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" \
             -H 'Accept: application/vnd.oci.image.index.v1+json' \
             "https://ghcr.io/v2/${GHCR_OWNER}/fluxer/manifests/${VERSION}"; then
-            echo "${IMAGE}:${VERSION} can't be pulled without signing in. Make the fluxer package public in the organisation's package settings, then re-run this job." >&2
-            exit 1
+            private "${IMAGE}:${VERSION} can't be pulled without signing in. Make the fluxer package public in the package settings."
           fi
-          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${GHCR_OWNER}/charts/fluxer:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
+          token="$(curl -sS "https://ghcr.io/token?scope=repository:${GHCR_OWNER}/charts/fluxer:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("token", ""))')"
           if ! curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" \
             -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
             "https://ghcr.io/v2/${GHCR_OWNER}/charts/fluxer/manifests/${VERSION}"; then
-            echo "${CHARTS}/fluxer:${VERSION} can't be pulled without signing in. Make the charts/fluxer package public in the organisation's package settings, then re-run this job." >&2
-            exit 1
+            private "${CHARTS}/fluxer:${VERSION} can't be pulled without signing in. Make the charts/fluxer package public in the package settings."
           fi
 
       - name: Publish GitHub release
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           COMMIT: ${{ needs.version.outputs.commit }}
         run: |
           set -euo pipefail
           assets=(rexctl/* native/* docker/compose.yaml docker/fluxer.env chart/fluxer-*.tgz)
-          if gh release view "fluxer-release@${VERSION}" --repo fluxerapp/fluxer >/dev/null 2>&1; then
-            gh release upload "fluxer-release@${VERSION}" --repo fluxerapp/fluxer --clobber "${assets[@]}"
-            gh release edit "fluxer-release@${VERSION}" --repo fluxerapp/fluxer --latest
+          if gh release view "fluxer-release@${VERSION}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "fluxer-release@${VERSION}" --repo "${GITHUB_REPOSITORY}" --clobber "${assets[@]}"
+            gh release edit "fluxer-release@${VERSION}" --repo "${GITHUB_REPOSITORY}" --latest
           else
             gh release create "fluxer-release@${VERSION}" \
-              --repo fluxerapp/fluxer \
+              --repo "${GITHUB_REPOSITORY}" \
               --target "${COMMIT}" \
               --title "fluxer-release ${VERSION}" \
               --latest=true \
               --notes "" \
               "${assets[@]}"
           fi
-          latest="$(gh api repos/fluxerapp/fluxer/releases/latest --jq .tag_name)"
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
           if [ "${latest}" != "fluxer-release@${VERSION}" ]; then
             echo "GitHub marks ${latest} as the latest release, so releases/latest/download no longer gets fluxer-release@${VERSION}" >&2
             exit 1

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use crate::common::{CommandSpec, output_text, parse_version_instant, run_command};
+use crate::common::{CommandSpec, env_string, output_text, parse_version_instant, run_command};
 use crate::desktop::{
     DESKTOP_CHANNEL_MANIFEST_NAME, DESKTOP_MODULE_PACKAGE_NAME, DESKTOP_MODULES_KEY_SEGMENT,
     DESKTOP_RENDERER_MODULE, DesktopChannelManifest, desktop_module_package_url,
@@ -17,8 +17,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-pub(crate) const RELEASE_REPOSITORY: &str = "fluxerapp/fluxer";
-const RELEASE_COMPARE_URL: &str = "https://github.com/fluxerapp/fluxer/compare";
+const UPSTREAM_REPOSITORY: &str = "fluxerapp/fluxer";
 pub(crate) const DESKTOP_RELEASE_DESCRIPTOR_SCHEMA_VERSION: u8 = 3;
 pub(crate) const DESKTOP_MODULES_RELEASE_DESCRIPTOR_SCHEMA_VERSION: u8 = 2;
 pub(crate) const DESKTOP_LINUX_REPO_MACHINES: [&str; 2] = ["x86_64", "aarch64"];
@@ -882,6 +881,14 @@ const GITHUB_ATTEMPTS: u64 = 3;
 const RELEASE_LOOKUP_BATCH: usize = 50;
 const DRAFT_LOOKUP_WINDOW_HOURS: i64 = 24;
 
+fn release_repository() -> String {
+    env_string("GITHUB_REPOSITORY").unwrap_or_else(|| UPSTREAM_REPOSITORY.to_string())
+}
+
+pub(crate) fn is_fork() -> bool {
+    release_repository() != UPSTREAM_REPOSITORY
+}
+
 fn wait_before_retry(attempt: u64) {
     thread::sleep(Duration::from_secs(attempt * 15));
 }
@@ -972,7 +979,7 @@ fn publish(args: PublishArgs) -> Result<()> {
             })?;
             if previous_sha == source_sha {
                 ensure!(
-                    full_desktop_release_after_modules(&args, previous)?,
+                    is_fork() || full_desktop_release_after_modules(&args, previous)?,
                     "Component {component} already has a prior qualified release at source SHA {source_sha}",
                     component = args.component
                 );
@@ -987,6 +994,7 @@ fn publish(args: PublishArgs) -> Result<()> {
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
+                .or_else(|| is_fork().then_some(source_sha.as_str()))
                 .context("--previous-sha is required for the first qualified component release")?;
             let baseline = validate_full_sha("previous SHA", baseline)?;
             let resolved_baseline = resolve_commit_sha(&baseline).with_context(|| {
@@ -1071,7 +1079,7 @@ fn publish(args: PublishArgs) -> Result<()> {
     run_command(
         CommandSpec::new("gh")
             .args(["release", "edit", &tag])
-            .args(["--repo", RELEASE_REPOSITORY])
+            .args(["--repo", &release_repository()])
             .arg("--draft=false")
             .arg(format!("--prerelease={}", args.prerelease))
             .arg("--latest=false"),
@@ -1111,7 +1119,8 @@ pub(crate) fn validate_full_sha(label: &str, value: &str) -> Result<String> {
 }
 
 fn graphql_repository<T: serde::de::DeserializeOwned>(fields: &str) -> Result<T> {
-    let (owner, name) = RELEASE_REPOSITORY
+    let repository = release_repository();
+    let (owner, name) = repository
         .split_once('/')
         .context("Release repository must be owner/name")?;
     let query = format!(
@@ -1134,7 +1143,8 @@ fn component_release_tags(component: &str) -> Result<Vec<String>> {
         CommandSpec::new("gh")
             .args(["api", "--paginate"])
             .arg(format!(
-                "repos/{RELEASE_REPOSITORY}/git/matching-refs/tags/{component}@"
+                "repos/{}/git/matching-refs/tags/{component}@",
+                release_repository()
             ))
             .args(["--jq", ".[].ref"]),
     )?;
@@ -1302,7 +1312,7 @@ fn desktop_releases_from(
 pub(crate) fn download_desktop_release_asset(tag: &str, name: &str) -> Result<Vec<u8>> {
     let output = CommandSpec::new("gh")
         .args(["release", "download", tag])
-        .args(["--repo", RELEASE_REPOSITORY])
+        .args(["--repo", &release_repository()])
         .args(["--pattern", name])
         .args(["--output", "-"])
         .to_command()
@@ -1406,7 +1416,10 @@ pub(crate) fn resolve_commit_sha(reference: &str) -> Result<String> {
     let sha = output_text(
         CommandSpec::new("gh")
             .arg("api")
-            .arg(format!("repos/{RELEASE_REPOSITORY}/commits/{reference}"))
+            .arg(format!(
+                "repos/{}/commits/{reference}",
+                release_repository()
+            ))
             .args(["--jq", ".sha"]),
     )?;
     validate_full_sha("resolved commit SHA", &sha)
@@ -1417,7 +1430,8 @@ fn ensure_ancestor(previous_sha: &str, source_sha: &str, allow_identical: bool) 
         CommandSpec::new("gh")
             .arg("api")
             .arg(format!(
-                "repos/{RELEASE_REPOSITORY}/compare/{previous_sha}...{source_sha}"
+                "repos/{}/compare/{previous_sha}...{source_sha}",
+                release_repository()
             ))
             .args(["--jq", ".status"]),
     )?;
@@ -1440,7 +1454,8 @@ fn tag_exists(tag: &str) -> Result<bool> {
         CommandSpec::new("gh")
             .arg("api")
             .arg(format!(
-                "repos/{RELEASE_REPOSITORY}/git/matching-refs/tags/{tag}"
+                "repos/{}/git/matching-refs/tags/{tag}",
+                release_repository()
             ))
             .args(["--jq", "map({ref: .ref})"]),
     )?;
@@ -1594,7 +1609,7 @@ fn create_draft_release(
     let output = output_text(
         CommandSpec::new("gh")
             .args(["api", "--method", "POST"])
-            .arg(format!("repos/{RELEASE_REPOSITORY}/releases"))
+            .arg(format!("repos/{}/releases", release_repository()))
             .arg("-f")
             .arg(format!("tag_name={tag}"))
             .arg("-f")
@@ -1617,11 +1632,10 @@ fn create_draft_release(
 }
 
 fn release_detail(release_id: u64) -> Result<ReleaseDetail> {
-    let output = output_text(
-        CommandSpec::new("gh")
-            .arg("api")
-            .arg(format!("repos/{RELEASE_REPOSITORY}/releases/{release_id}")),
-    )?;
+    let output = output_text(CommandSpec::new("gh").arg("api").arg(format!(
+        "repos/{}/releases/{release_id}",
+        release_repository()
+    )))?;
     serde_json::from_str(&output)
         .with_context(|| format!("Failed to parse release ID {release_id}"))
 }
@@ -1678,7 +1692,7 @@ fn upload_draft_release_assets(
     }
     let mut command = CommandSpec::new("gh")
         .args(["release", "upload", release.tag])
-        .args(["--repo", RELEASE_REPOSITORY])
+        .args(["--repo", &release_repository()])
         .arg("--clobber");
     for asset in pending {
         command = command.arg(&asset.path);
@@ -1839,9 +1853,10 @@ fn release_title(component: &str, version: &str) -> String {
 
 fn release_body(previous_sha: &str, source_sha: &str) -> String {
     format!(
-        "Changes: [`{}..{}`]({RELEASE_COMPARE_URL}/{previous_sha}..{source_sha})",
+        "Changes: [`{}..{}`](https://github.com/{}/compare/{previous_sha}..{source_sha})",
         &previous_sha[..7],
-        &source_sha[..7]
+        &source_sha[..7],
+        release_repository()
     )
 }
 

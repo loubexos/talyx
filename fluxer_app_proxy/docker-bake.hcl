@@ -9,6 +9,7 @@ variable "APP_ASSETS_REF" { default = "app-assets" }
 variable "APP_ASSETS_PLATFORM" { default = "linux/amd64" }
 variable "SOURCE_SHA" { default = "" }
 variable "SOURCE_DATE" { default = "" }
+variable "GITHUB_REPOSITORY" { default = "fluxerapp/fluxer" }
 
 group "default" {
 	targets = ["app-proxy", "app-dist"]
@@ -20,6 +21,7 @@ target "app-proxy" {
 	platforms  = ["linux/amd64"]
 	tags       = IMAGE_REPO != "" ? ["${IMAGE_REPO}:${BUILD_VERSION}"] : []
 	output     = ["type=registry"]
+	labels     = { "org.opencontainers.image.source" = "https://github.com/${GITHUB_REPOSITORY}" }
 	cache-from = CACHE_FROM != "" ? [CACHE_FROM] : []
 	cache-to   = CACHE_TO != "" ? [CACHE_TO] : []
 	args = {

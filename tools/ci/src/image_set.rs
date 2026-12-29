@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use crate::common::{CommandSpec, output_text, parse_version_instant, run_command};
+use crate::release::is_fork;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use serde::Deserialize;
@@ -110,7 +111,7 @@ fn run_promote_release(args: PromoteReleaseArgs) -> Result<()> {
         "--list",
         "fluxer-*@*",
     ]))?;
-    let images = release_images(&args.version, merged.lines())?;
+    let images = release_images(&args.version, merged.lines(), is_fork())?;
     println!(
         "fluxer-release@{} at {commit} moves these tags:",
         args.version
@@ -163,6 +164,7 @@ fn run_promote_release(args: PromoteReleaseArgs) -> Result<()> {
 fn release_images<'a>(
     version: &str,
     merged_tags: impl IntoIterator<Item = &'a str>,
+    skip_unreleased: bool,
 ) -> Result<Vec<ReleaseImage>> {
     let merged: Vec<&str> = merged_tags.into_iter().map(str::trim).collect();
     let mut images = vec![ReleaseImage {
@@ -184,10 +186,16 @@ fn release_images<'a>(
                     .map(|instant| (instant, candidate))
             })
             .max()
-            .map(|(_, candidate)| candidate.to_string())
-            .with_context(|| {
-                format!("fluxer-release@{version} contains no {component} release, so its tags can't move")
-            })?;
+            .map(|(_, candidate)| candidate.to_string());
+        if newest.is_none() && skip_unreleased {
+            println!("{component} has no release in this repository, so its tags stay");
+            continue;
+        }
+        let newest = newest.with_context(|| {
+            format!(
+                "fluxer-release@{version} contains no {component} release, so its tags can't move"
+            )
+        })?;
         images.push(ReleaseImage {
             name: component,
             version: newest,
@@ -282,6 +290,15 @@ fn inspect_digest(reference: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_forks_may_release_without_every_component() {
+        let tags = ["fluxer-api@2026.520.10203"];
+        assert!(release_images("2026.521.1", tags, false).is_err());
+        let images = release_images("2026.521.1", tags, true).unwrap();
+        let names: Vec<_> = images.iter().map(|image| image.name).collect();
+        assert_eq!(names, ["fluxer", "fluxer-api"]);
+    }
 
     #[test]
     fn promote_command_targets_the_digest() {

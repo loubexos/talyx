@@ -63,6 +63,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -73,7 +74,7 @@ jobs:
       - name: Set metadata
         id: meta
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           BUILD_VERSION: ${{ inputs.build_version }}
         run: >-
           cargo run --locked --quiet --manifest-path tools/ci/Cargo.toml -- build-desktop
@@ -250,6 +251,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -259,7 +261,7 @@ jobs:
           permission-contents: read
       - name: Check which shells run these modules
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SHELL_CONTRACT: ${{ inputs.shell_contract }}
           DESKTOP_MODULES_ONLY_RELEASE: true
         run: >-
@@ -317,6 +319,7 @@ jobs:
 
       - name: Create token
         id: create-token
+        if: github.repository == 'fluxerapp/fluxer'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           client-id: ${{ vars.FLUXER_CI_APP_ID }}
@@ -326,7 +329,7 @@ jobs:
           permission-contents: write
       - name: Publish GitHub modules-only release
         env:
-          GH_TOKEN: ${{ steps.create-token.outputs.token }}
+          GH_TOKEN: ${{ steps.create-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ needs.meta.outputs.source_sha }}
           RELEASE_BASELINE_SHA: ${{ vars.RELEASE_BASELINE_SHA }}
         run: |
