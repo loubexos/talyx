@@ -381,6 +381,10 @@ jobs:
           '
           mkdir -p ../release
           cp rexctl_"${VERSION}"_* checksums.txt checksums.txt.sigstore.json rexctl-release.json ../release/
+          if [ "${GITHUB_REPOSITORY}" != fluxerapp/fluxer ]; then
+            "${GITHUB_WORKSPACE}/tools/dist/rexctl-index.py" "${GITHUB_REPOSITORY}" "${VERSION}"
+            cp rexctl-index.json ../release/
+          fi
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
